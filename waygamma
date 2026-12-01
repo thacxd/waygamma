@@ -3,15 +3,12 @@
 import argparse
 import ctypes as C
 import json
-import math
 import os
 from pathlib import Path
 import re
-import signal
 import subprocess
 import sys
 import tempfile
-import time
 
 ROOT = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'waygamma'
 VCGT = 0x76636774
@@ -97,13 +94,11 @@ def state_file(name):
     return ROOT / f'{name}.json'
 
 
-def reset(name, expected=None):
+def reset(name):
     state = state_file(name)
     if not state.exists():
         return
     old = json.loads(state.read_text())
-    if expected is not None and old.get('generated') != expected:
-        return
     set_profile(name, old['path'], old['source'])
     state.unlink()
     if old.get('generated'):
@@ -115,11 +110,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('gamma', nargs='?', default='1.5', help='Gamma (0.1–3.0), or reset')
     p.add_argument('--output', '-o', help='Connector name (e.g. DP-1); default all active SDR outputs')
-    p.add_argument('--seconds', '-t', type=float, help='Restore automatically after this many seconds')
     p.add_argument('--list', action='store_true', help='List active outputs')
     args = p.parse_args()
-    if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):
-        p.error('--seconds must be a positive finite number')
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     if args.gamma in ('reset', '1', '1.0') and not args.list:
         names = [args.output] if args.output else [f.stem for f in ROOT.glob('*.json')]
@@ -143,12 +135,7 @@ def main():
     if args.output and args.output not in active:
         p.error(f'Output {args.output} is not active; use --list')
     names = [args.output] if args.output else list(active)
-    applied = {}
-    def stop(signum, frame):
-        raise KeyboardInterrupt
-    if args.seconds is not None:
-        signal.signal(signal.SIGTERM, stop)
-        signal.signal(signal.SIGHUP, stop)
+    applied = False
     try:
         for name in names:
             out = active[name]
@@ -176,29 +163,16 @@ def main():
             pending = state.with_suffix('.tmp')
             pending.write_text(json.dumps(old))
             pending.replace(state)
-            applied[name] = temp
             set_profile(name, temp, 'ICC')
+            applied = True
             if previous:
                 Path(previous).unlink(missing_ok=True)
             print(f'{name}: gamma {gamma:g} applied', flush=True)
         if not applied:
             raise RuntimeError('No suitable active SDR outputs')
-        if args.seconds is not None:
-            print(f'Resetting in {args.seconds:g} seconds (Ctrl+C to reset now).', flush=True)
-            time.sleep(args.seconds)
-    except KeyboardInterrupt:
-        pass
-    except Exception:
-        if args.seconds is None:
-            print('If needed, run waygamma reset to restore saved settings.', file=sys.stderr)
+    except (Exception, KeyboardInterrupt):
+        print('If needed, run waygamma reset to restore saved settings.', file=sys.stderr)
         raise
-    finally:
-        if args.seconds is not None:
-            for name, path in applied.items():
-                try:
-                    reset(name, path)
-                except Exception as exc:
-                    print(f'{name}: reset failed: {exc}; run waygamma reset later', file=sys.stderr)
 
 
 if __name__ == '__main__':
