@@ -55,9 +55,9 @@ Gamma values range from 0.1 to 3.0. Changes remain active until you reset them m
 - If the script fails, try `waygamma reset` or restore your original color profile in KDE System Settings > Display & Monitor.
 - If outputs are skipped, check `kscreen-doctor -o` and `kscreen-doctor -j` for compatible color-management options.
 
-## Status
+## Compatibility status
 
-Experimental. Behavior on a live CachyOS/KDE Wayland desktop has not yet been verified. Start with a modest adjustment and reset manually when finished.
+Tested successfully on CachyOS with KDE Plasma Wayland by the repository owner. Other distributions, hardware and Plasma versions have not been independently verified. Start with a modest adjustment and reset manually when finished.
 
 ```bash
 waygamma 1.2
