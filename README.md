@@ -6,12 +6,30 @@ Waygamma generates ICC profiles with VCGT curves using Little CMS and applies th
 
 ## Installation (CachyOS / Arch Linux)
 
+Install missing system dependencies if needed (this is the only step requiring sudo):
+
 ```bash
 sudo pacman -S --needed python lcms2 libkscreen
+```
+
+Install Waygamma for your user, without sudo:
+
+```bash
 git clone https://github.com/thacxd/waygamma.git
 cd waygamma
-sudo install -m 755 waygamma /usr/local/bin/waygamma
+mkdir -p ~/.local/bin
+install -m 755 waygamma ~/.local/bin/waygamma
 ```
+
+Make sure `~/.local/bin` is on your `PATH`. If it is not, add it using your shell's configuration, or run `~/.local/bin/waygamma` directly.
+
+Alternatively, run from the cloned repository without installing:
+
+```bash
+python3 waygamma 1.5
+```
+
+Waygamma itself does not require root privileges. Run it as your logged-in desktop user.
 
 ## Usage
 
