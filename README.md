@@ -37,13 +37,12 @@ Waygamma itself does not require root privileges. Run it as your logged-in deskt
 | --- | --- |
 | `waygamma 1.5` | Brighten midtones on active SDR displays |
 | `waygamma 0.7` | Darken midtones |
-| `waygamma 1.5 --seconds 60` | Adjust for 60 seconds, then restore |
 | `waygamma 1.5 --output DP-1` | Adjust one monitor |
 | `waygamma --list` | List active outputs |
 | `waygamma reset` | Restore saved original settings |
 | `waygamma 1.0` | Same as reset |
 
-Gamma values range from 0.1 to 3.0. Press Ctrl+C during a timed adjustment to restore immediately.
+Gamma values range from 0.1 to 3.0. Changes remain active until you reset them manually with `waygamma reset` or `waygamma 1.0`, or change your display settings.
 
 ## Compatibility and recovery
 
@@ -51,15 +50,16 @@ Gamma values range from 0.1 to 3.0. Press Ctrl+C during a timed adjustment to re
 - HDR displays are skipped. Disable HDR before testing.
 - EDID-based profiles temporarily use sRGB; the original source is restored on reset.
 - Run as your desktop user, not root.
-- Without a timer, KDE may retain the profile across logout or reboot. Use `waygamma reset` to restore it.
+- KDE may retain the profile across logout or reboot. Use `waygamma reset` to restore it.
 - Original settings and generated profiles are stored under `${XDG_STATE_HOME:-$HOME/.local/state}/waygamma`. Do not delete these files while an adjustment is active.
 - If the script fails, try `waygamma reset` or restore your original color profile in KDE System Settings > Display & Monitor.
 - If outputs are skipped, check `kscreen-doctor -o` and `kscreen-doctor -j` for compatible color-management options.
 
 ## Status
 
-Experimental. Python syntax checked; behavior on a live CachyOS/KDE Wayland desktop has not yet been verified. Start with a short timed adjustment.
+Experimental. Behavior on a live CachyOS/KDE Wayland desktop has not yet been verified. Start with a modest adjustment and reset manually when finished.
 
 ```bash
-waygamma 1.5 --seconds 10
+waygamma 1.2
+waygamma reset
 ```
