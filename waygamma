@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Temporary SDR gamma adjustment for KDE Plasma Wayland."""
+import argparse
+import ctypes as C
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'waygamma'
+VCGT = 0x76636774
+
+
+def doctor(*args, capture=False):
+    return subprocess.run(['kscreen-doctor', *args], check=True, text=True,
+                          stdout=subprocess.PIPE if capture else None).stdout
+
+
+def outputs():
+    data = json.loads(doctor('-j', capture=True))['outputs']
+    text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', doctor('-o', capture=True))
+    sources = {}
+    for block in re.split(r'^\s*Output:\s*', text, flags=re.M)[1:]:
+        match = re.match(r'(\d+)\s+', block)
+        source = re.search(r'^\s*Color profile source:\s*(sRGB|ICC|EDID)\s*$', block, re.M)
+        if match and source:
+            sources[int(match[1])] = source[1]
+    result = {}
+    for out in data:
+        if out.get('connected') and out.get('enabled', True):
+            out['source'] = sources.get(out['id'])
+            result[out['name']] = out
+    return result
+
+
+def make_profile(path, gamma, base=None):
+    lib = C.CDLL('liblcms2.so.2')
+    def fn(name, restype, *args):
+        f = getattr(lib, name)
+        f.restype, f.argtypes = restype, list(args)
+        return f
+    ptr, uint = C.c_void_p, C.c_uint32
+    create = fn('cmsCreate_sRGBProfile', ptr)
+    op = fn('cmsOpenProfileFromFile', ptr, C.c_char_p, C.c_char_p)
+    close = fn('cmsCloseProfile', C.c_int, ptr)
+    read = fn('cmsReadTag', ptr, ptr, uint)
+    eval_curve = fn('cmsEvalToneCurveFloat', C.c_float, ptr, C.c_float)
+    write = fn('cmsWriteTag', C.c_int, ptr, uint, ptr)
+    build = fn('cmsBuildTabulatedToneCurve16', ptr, ptr, uint, C.POINTER(C.c_uint16))
+    free = fn('cmsFreeToneCurve', None, ptr)
+    save = fn('cmsSaveProfileToFile', C.c_int, ptr, C.c_char_p)
+    profile = op(os.fsencode(base), b'r') if base else create()
+    if not profile:
+        raise RuntimeError('Could not open base ICC profile')
+    try:
+        old = read(profile, VCGT)
+        curves = C.cast(old, C.POINTER(ptr)) if old else None
+        n = 4096
+        new_curves = (ptr * 3)()
+        try:
+            for channel in range(3):
+                values = (C.c_uint16 * n)()
+                for i in range(n):
+                    x = (i / (n - 1)) ** (1 / gamma)
+                    if curves is not None and curves[channel]:
+                        x = eval_curve(curves[channel], x)
+                    values[i] = round(max(0, min(1, x)) * 65535)
+                new_curves[channel] = build(None, n, values)
+                if not new_curves[channel]:
+                    raise RuntimeError('Could not build gamma curve')
+            if not write(profile, VCGT, C.cast(new_curves, ptr)):
+                raise RuntimeError('Could not write gamma table')
+        finally:
+            for curve in new_curves:
+                if curve:
+                    free(curve)
+        if not save(profile, os.fsencode(path)):
+            raise RuntimeError('Could not save gamma profile')
+    finally:
+        close(profile)
+
+
+def set_profile(name, path, source):
+    doctor(f'output.{name}.iccprofile.{path}',
+           f'output.{name}.colorProfileSource.{source}')
+
+
+def state_file(name):
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', name):
+        raise RuntimeError(f'Unsupported output name: {name}')
+    return ROOT / f'{name}.json'
+
+
+def reset(name, expected=None):
+    state = state_file(name)
+    if not state.exists():
+        return
+    old = json.loads(state.read_text())
+    if expected is not None and old.get('generated') != expected:
+        return
+    set_profile(name, old['path'], old['source'])
+    state.unlink()
+    if old.get('generated'):
+        Path(old['generated']).unlink(missing_ok=True)
+    print(f'{name}: original color settings restored', flush=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('gamma', nargs='?', default='1.5', help='Gamma (0.1–3.0), or reset')
+    p.add_argument('--output', '-o', help='Connector name (e.g. DP-1); default all active SDR outputs')
+    p.add_argument('--seconds', '-t', type=float, help='Restore automatically after this many seconds')
+    p.add_argument('--list', action='store_true', help='List active outputs')
+    args = p.parse_args()
+    if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):
+        p.error('--seconds must be a positive finite number')
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.gamma in ('reset', '1', '1.0') and not args.list:
+        names = [args.output] if args.output else [f.stem for f in ROOT.glob('*.json')]
+        for name in names:
+            reset(name)
+        if not names:
+            print('No saved gamma adjustment to reset.')
+        return
+    active = outputs()
+    if args.list:
+        for name, out in active.items():
+            print(f"{name}: {out['source'] or 'unknown profile source'}" + (' (HDR)' if out.get('hdr') else ''))
+        return
+    gamma = float(args.gamma)
+    if not 0.1 <= gamma <= 3.0:
+        p.error('Gamma must be between 0.1 and 3.0')
+    if gamma == 1:
+        for name in ([args.output] if args.output else [f.stem for f in ROOT.glob('*.json')]):
+            reset(name)
+        return
+    if args.output and args.output not in active:
+        p.error(f'Output {args.output} is not active; use --list')
+    names = [args.output] if args.output else list(active)
+    applied = {}
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+    if args.seconds is not None:
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGHUP, stop)
+    try:
+        for name in names:
+            out = active[name]
+            if out.get('hdr') or not out['source'] or 'iccProfilePath' not in out:
+                print(f'{name}: skipped (HDR or ICC support unavailable)', file=sys.stderr)
+                continue
+            state = state_file(name)
+            if state.exists():
+                old = json.loads(state.read_text())
+            else:
+                old = {'path': out['iccProfilePath'], 'source': out['source']}
+            previous = old.get('generated')
+            base = old['path'] if old['source'] == 'ICC' else None
+            if old['source'] == 'EDID':
+                print(f'{name}: using sRGB while gamma is active (EDID restored on reset)', file=sys.stderr)
+            fd, temp = tempfile.mkstemp(prefix=f'{name}-', suffix='.icc', dir=ROOT)
+            os.close(fd)
+            try:
+                make_profile(temp, gamma, base)
+            except BaseException:
+                Path(temp).unlink(missing_ok=True)
+                raise
+            # Save the original settings before changing KWin, for manual recovery.
+            old['generated'] = temp
+            pending = state.with_suffix('.tmp')
+            pending.write_text(json.dumps(old))
+            pending.replace(state)
+            applied[name] = temp
+            set_profile(name, temp, 'ICC')
+            if previous:
+                Path(previous).unlink(missing_ok=True)
+            print(f'{name}: gamma {gamma:g} applied', flush=True)
+        if not applied:
+            raise RuntimeError('No suitable active SDR outputs')
+        if args.seconds is not None:
+            print(f'Resetting in {args.seconds:g} seconds (Ctrl+C to reset now).', flush=True)
+            time.sleep(args.seconds)
+    except KeyboardInterrupt:
+        pass
+    except Exception:
+        if args.seconds is None:
+            print('If needed, run waygamma reset to restore saved settings.', file=sys.stderr)
+        raise
+    finally:
+        if args.seconds is not None:
+            for name, path in applied.items():
+                try:
+                    reset(name, path)
+                except Exception as exc:
+                    print(f'{name}: reset failed: {exc}; run waygamma reset later', file=sys.stderr)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f'waygamma: {exc}', file=sys.stderr)
+        sys.exit(1)
